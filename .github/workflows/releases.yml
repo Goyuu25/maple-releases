@@ -1,0 +1,42 @@
+# Puts every new version from Maple's website here, and writes down how often Maple was downloaded.
+name: Releases
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/releases.yml']
+permissions:
+  contents: write
+concurrency: releases
+jobs:
+  releases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SITE: https://maplebrowser.vercel.app/files
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bring in a new version
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 -o /tmp/update.json "$SITE/maple-update.json"
+          version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' /tmp/update.json)
+          sha=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' /tmp/update.json)
+          if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
+          curl -fsS --retry 3 -o Maple.exe "$SITE/Maple.exe"
+          echo "$sha  Maple.exe" | sha256sum -c
+          cp Maple.exe Maple-Setup.exe
+          printf 'For 64-bit Windows 10 and 11.\n\n- **Maple-Setup.exe** installs Maple.\n- **Maple.exe** is the portable version, one file you just open.\n\nThey are the same file: the name tells Maple whether to install itself.\n\nSHA-256: `%s`\n\n[What is new](https://maplebrowser.vercel.app/changelog/)\n' "$sha" > /tmp/notes.md
+          gh release create "v$version" Maple-Setup.exe Maple.exe --title "Maple $version" --notes-file /tmp/notes.md --latest
+          rm Maple.exe Maple-Setup.exe
+      - name: Count the downloads
+        run: |
+          set -euo pipefail
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].assets[].download_count' | awk '{n += $1} END {print n + 0}')
+          printf '{"downloads":%s}\n' "$count" > downloads.json
+          git add downloads.json
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "$count downloads"
+          git push -q
